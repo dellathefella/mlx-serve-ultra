@@ -36,7 +36,7 @@ const MIN_EXPORT_HEADROOM_BYTES: usize = 4096;
 const META_DEADLINE_MS: i64 = 1_000;
 const BLOB_DEADLINE_MS: i64 = 8_000;
 const STORE_DEADLINE_MS: i64 = 15_000;
-const FETCH_TOTAL_DEADLINE_MS: i64 = 30_000;
+const FETCH_TOTAL_DEADLINE_MS: i64 = 90_000;
 const COOLDOWN_MS: i64 = 5_000;
 
 pub fn minExportDelta(n: usize) usize {

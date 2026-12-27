@@ -1,8 +1,9 @@
 //! Zero-SSD Limen-TieredKV for DeepSeek-V4.1:
 //! 1. Bit-exact lossless FP4 (`e2m1` + `e4m3`/`ue8m0`) snapshot packing for `comp` (`[N, 512]` bf16 <-> `[N, 72]` u32)
-//!    and `idx_k` (`[N, 128]` bf16 <-> `[N, 17]` u32), shrinking Valkey and TB5 RDMA snapshot transfers by 3.60x.
-//! 2. Deterministic `Lower-O(1)` `[Anchor 256 | Surprise 1,792 | Rolling Tail 2,048]` compaction on lower encoder
-//!    KV-source owners (`li < ced_split`), keeping upper decoder KV sources (`L20`) un-evicted for full-horizon recall.
+//!    and `idx_k` (`[N, 128]` bf16 <-> `[N, 17]` u32), shrinking Valkey and TB5 RDMA snapshot transfers by 3.60x while
+//!    keeping all 4 KV sources (`L2, L8, L14, L20`) 100% un-evicted up to `1,048,576` (`1M`) tokens (`lower_o1 = false`).
+//! 2. Optional `Lower-O(1)` `[Anchor 256 | Surprise 1,792 | Rolling Tail 2,048]` compaction kernel primitives retained
+//!    for bounded-memory unit verification.
 
 const std = @import("std");
 const mlx = @import("../../mlx/ffi.zig");
@@ -115,8 +116,9 @@ pub fn unpackIdx(k: *const Kernels, x: A, s: S) !A {
 
 /// Whether layer `li` is an encoder KV+index owner subject to `Lower-O(1)` compaction.
 pub fn isLowerSource(m: *const dsv41.Dsv41Model, li: usize) bool {
+    if (!m.tiered_kv or !m.lower_o1) return false;
     const split = m.ced_split orelse return false;
-    return m.tiered_kv and li < split and m.isKvSource(li) and m.isOwner(li);
+    return li < split and m.isKvSource(li) and m.isOwner(li);
 }
 
 fn scoreMiddle(sc: *Scope, k: *const Kernels, idx_buf: A, comp_buf: A, anchor: usize, mid_len: usize) !A {
@@ -169,7 +171,7 @@ pub fn compactPair(sc: *Scope, m: *const dsv41.Dsv41Model, k: *const Kernels, co
 
 /// Compacts any lower encoder KV-source owner on `st` whose `used` passed `expectedUsed(st.n / ratio, true)`.
 pub fn compactState(sc: *Scope, m: *const dsv41.Dsv41Model, st: *dsv41.State) !void {
-    if (!m.tiered_kv) return;
+    if (!m.tiered_kv or !m.lower_o1) return;
     const k = &(m.tiered_kernels orelse return);
     const split = m.ced_split orelse return;
     for (0..@min(split, st.layers.len)) |li| {
@@ -359,4 +361,49 @@ test "dsv41 tiered_kv: Lower-O(1) compaction preserves anchors, chronological ne
         prev = id;
     }
     try testing.expect(found[0] and found[1] and found[2]);
+}
+
+test "dsv41 tiered_kv: default full-recall mode retains 100% of KV rows to 1M tokens while FP4 packing shrinks snapshots >3x" {
+    var m: dsv41.Dsv41Model = undefined;
+    m.n_layers = 40;
+    m.cfg = .{};
+    m.cfg.dsv41_kv_sources = (@as(u64, 1) << 2) | (@as(u64, 1) << 8) | (@as(u64, 1) << 14) | (@as(u64, 1) << 20);
+    m.cfg.dsv41_index_sources = m.cfg.dsv41_kv_sources | (@as(u64, 1) << 24) | (@as(u64, 1) << 28) | (@as(u64, 1) << 32) | (@as(u64, 1) << 36);
+    m.ced_split = 20;
+    m.tiered_kv = true;
+    m.lower_o1 = false;
+    for (0..40) |li| try testing.expect(!isLowerSource(&m, li));
+
+    var l: cache_codec.Layout = .{
+        .layers = 40,
+        .stages = 3,
+        .ring = 4160,
+        .width = 512,
+        .index_width = 128,
+        .hidden_width = 15360,
+        .dtype = .bfloat16,
+        .kv_sources = m.cfg.dsv41_kv_sources,
+        .index_sources = m.cfg.dsv41_index_sources,
+        .engram = true,
+        .fp4_packed = true,
+        .lower_o1_split = 0,
+        .settings = 0x1048576,
+    };
+    for (2..20) |li| l.ratios[li] = 2;
+    for (20..40) |li| l.ratios[li] = 1;
+
+    const n: usize = 1_048_576;
+    try testing.expectEqual(@as(usize, 524_288), l.expectedUsed(2, n));
+    try testing.expectEqual(@as(usize, 524_288), l.expectedUsed(8, n));
+    try testing.expectEqual(@as(usize, 524_288), l.expectedUsed(14, n));
+    try testing.expectEqual(@as(usize, 1_048_576), l.expectedUsed(20, n));
+
+    const p_fp4 = try cache_codec.Plan.init(l, n, 0);
+    var raw_l = l;
+    raw_l.fp4_packed = false;
+    const p_raw = try cache_codec.Plan.init(raw_l, n, 0);
+    try testing.expectEqual(p_raw.destination, p_fp4.destination);
+    try testing.expect(p_fp4.loaded * 3 < p_raw.loaded);
+    // 1M full-recall FP4 snapshot fits comfortably inside 5 x 256 MiB Valkey chunks (< 1.25 GiB).
+    try testing.expect(p_fp4.loaded < 1280 * 1024 * 1024);
 }

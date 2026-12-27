@@ -564,8 +564,9 @@ pub const Dsv41Model = struct {
     moe_act_kernel: mlx.mlx_fast_metal_kernel,
     moe_combine_kernel: mlx.mlx_fast_metal_kernel,
     moe_perm_kernel: ?mlx.mlx_fast_metal_kernel = null,
-    /// Zero-SSD Limen-TieredKV (`Lower-O(1)` encoder KV compaction + lossless FP4 snapshot packing).
+    /// Zero-SSD Limen-TieredKV (bit-exact lossless 3.60x FP4 snapshot packing; Lower-O(1) off for full 1M recall).
     tiered_kv: bool = false,
+    lower_o1: bool = false,
     tiered_kernels: ?tiered_kv.Kernels = null,
     /// The fused decode kernels (`decode/`).
     dec: Dec = .{},
@@ -2393,7 +2394,7 @@ pub fn init(gpa: std.mem.Allocator, whole: *const Config, w: *Weights, s: S, opt
     {
         m.tiered_kernels = try tiered_kv.Kernels.init();
         m.tiered_kv = true;
-        log.info("deepseek_v41: zero-SSD TieredKV on (Lower-O(1) cap={d} below L{d}, lossless FP4 snapshot packing)\n", .{ tiered_kv.CAP, m.ced_split.? });
+        log.info("deepseek_v41: zero-SSD TieredKV on (full-recall 1M un-evicted KV across all sources, lossless 3.6x FP4 snapshot packing)\n", .{});
     }
     if (n_stages > 0) {
         if (m.draft_shard and m.head_part == null) return error.Dsv41DraftShardNeedsVocabHead;
@@ -7941,7 +7942,7 @@ fn cacheLayout(m: *const Dsv41Model) !cache_codec.Layout {
     // Hash values rather than struct padding or the model_type slice's process-local address.
     cacheSetting(&h, m.cfg);
     if (m.hc_mix_nax_kernel != null) h.update(hcf.prefill_key) else if (m.hc_mix_simd_kernel != null) h.update(hcf.mix_simd_key);
-    std.hash.autoHash(&h, .{ m.n_mtp, m.ds_block, m.span, m.moe_rows, m.ced_split, m.ced_min_skip, m.hc_tg, m.topk_tg, m.qat_off, m.attn_f16, m.tiered_kv, m.head.qp });
+    std.hash.autoHash(&h, .{ m.n_mtp, m.ds_block, m.span, m.moe_rows, m.ced_split, m.ced_min_skip, m.hc_tg, m.topk_tg, m.qat_off, m.attn_f16, m.tiered_kv, m.lower_o1, m.head.qp });
     var l: cache_codec.Layout = .{
         .layers = m.n_layers,
         .stages = m.n_mtp,
@@ -7954,7 +7955,7 @@ fn cacheLayout(m: *const Dsv41Model) !cache_codec.Layout {
         .index_sources = m.cfg.dsv41_index_sources,
         .engram = m.hash != null,
         .fp4_packed = m.tiered_kv,
-        .lower_o1_split = if (m.tiered_kv) @intCast(m.ced_split orelse 0) else 0,
+        .lower_o1_split = if (m.tiered_kv and m.lower_o1) @intCast(m.ced_split orelse 0) else 0,
         .settings = h.final(),
     };
     @memcpy(l.ratios[0..m.n_layers], m.cfg.dsv4_compress_ratios[0..m.n_layers]);

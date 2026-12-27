@@ -39,6 +39,7 @@ pub fn resolved(flash: flash_attn.Mode, tp_sum: TpSum) Resolved {
 pub fn key(flash: flash_attn.Mode, tp_sum: TpSum, trunk_bits: u32) u64 {
     var h = std.hash.Wyhash.init(0x6473_7634_315f_6e75);
     std.hash.autoHash(&h, resolved(flash, tp_sum));
+    if (tieredKv()) h.update("full_recall_fp4");
     if (trunk_bits != 0) std.hash.autoHash(&h, trunk_bits);
     if (!dsv41.exactWanted().on) {
         if (hcf.mixNaxDevice()) h.update(hcf.prefill_key) else if (hcf.mixSimdDevice()) h.update(hcf.mix_simd_key);

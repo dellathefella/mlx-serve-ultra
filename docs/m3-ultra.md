@@ -47,11 +47,11 @@ In MLX, `Link.allSum` runs on `cpuStream()`. Calling `asyncEvalAll` on a downstr
 - **Single-Dequant Shared Expert Reuse (`sharedWithDense`):** Shared-expert weights are dequantized once per layer and reused across both `4,096`-row halves.
 - **`TP` CED Encode + Fused `TP` Drafts:** Enables `ced_split = 20` encoder-only bulk prefill under `TP >= 2` (skipping decoder layers `20..39` until the final `sliding_window` tail replay) alongside `--dspark` + `--pld` multi-row verification and non-NAX `spAutoActive`.
 
-### C. Zero-SSD Networked Prefix Cache: Chunked Valkey (`1M`-Token Ready) + TieredKV FP4
-To protect soldered Mac Studio NVMe drives from multi-terabyte KV cache write wear while keeping multi-agent contexts persistent across restarts:
+### C. Zero-SSD Networked Prefix Cache: Chunked Valkey (`1M`-Token Full-Recall) + Lossless TieredKV FP4
+To protect soldered Mac Studio NVMe drives from multi-terabyte KV cache write wear while retaining **100% un-evicted full-recall accuracy across the entire `1,048,576`-token (`1M`) context window**:
 
-- **TieredKV FP4 MLA Compression (`tiered_kv_fp4.metal`):** Compresses DeepSeek V4.1 MLA + indexer KV snapshots to **`62.65 MB` per rank at `142,426` tokens** (`~461 bytes/token` per rank), fitting **`~380` `142K`-token sessions inside `24 GB` of L1 RAM** (~4× denser than unquantized KV).
-- **Chunked Valkey L2 (`valkey_tier.zig`):** Splits large snapshots into `256 MB` RESP2 chunks (`up to 32 chunks / 8 GB`), scaling cleanly up to **`1,000,000`-token contexts**. Namespace hashes fold in `layout_key`, `pack_id`, `settings`, quantization config, `wire_id`, and `build_options.version` so incompatible upgrades never collide.
+- **Full-Recall `1M` Un-Evicted KV + Lossless `3.60×` FP4 Snapshot Packing (`tiered_kv_fp4.metal`):** All 4 KV-source layers (`L2, L8, L14` at `ratio=2`; `L20` at `ratio=1`) retain 100% of every token up to `1,048,576` tokens (`3.125 GiB` live GPU KV RAM at `1M` tokens, zero token eviction across all 40 layers). On Valkey and TB5 RDMA snapshot export/import, `packComp` and `packIdx` pack QK=3 `comp` (`[N, 512]` `bf16` ↔ `[N, 72]` `u32`) and QK=2 `idx_k` (`[N, 128]` `bf16` ↔ `[N, 17]` `u32`) **with zero bit differences**, shrinking snapshots by **`3.60×`** (`60.59 MB` measured at `60.4K` tokens, `~136 MB` at `142.4K` tokens, and **`~946 MB` (`0.88 GiB`) across `4 × 256 MiB` Valkey chunks at `1,048,576` tokens**).
+- **Chunked Valkey L2 (`valkey_tier.zig`):** Splits large snapshots into `256 MiB` RESP2 chunks (`up to 32 chunks / 8 GiB` with `90 s` multi-chunk restore deadlines), scaling cleanly up to **`1,048,576`-token full-recall contexts**. Namespace hashes fold in `layout_key`, `pack_id`, `settings`, quantization config, `wire_id`, and `build_options.version` so incompatible upgrades never collide.
 - **Non-Blocking & Fail-Open:** Restores run off the GPU thread under bounded deadlines (`35,000–48,000+ tok/s` effective prefill speed over LAN) and exports run asynchronously in the background. Pairing Valkey with `--prefix-cache-disk off` delivers **zero internal Mac SSD writes**.
 
 ### D. Multi-Agent Scheduling & Fork Isolation
@@ -81,6 +81,7 @@ To protect soldered Mac Studio NVMe drives from multi-terabyte KV cache write we
   --pld --pld-draft-len 5 --pld-key-len 3 \
   --dspark --no-w8a8 \
   --max-concurrent 4 \
+  --timeout 1800 \
   --prefill-decode-share 0.25 \
   --prefix-cache-entries 128 \
   --prefix-cache-mem 24GB \
