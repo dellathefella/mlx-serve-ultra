@@ -2597,6 +2597,51 @@ private struct SpecDecodeSectionContent: View {
                     .toggleStyle(.switch).font(.app(.body))
             }
         }
+        let specDraftEnabled = appState.serverOptions.enableMTP || appState.serverOptions.enableDSpark
+        if let m = meta["mtpAcceptance"] {
+            SettingsRow(
+                title: m.title,
+                explainer: m.explainer,
+                isDirty: dirty.dirty(\.mtpAcceptance)
+            ) {
+                Picker("", selection: opts.mtpAcceptance) {
+                    ForEach(ServerOptions.MTPAcceptance.allCases) { mode in
+                        Text(L10n.text(mode.label)).font(.app(.body)).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .disabled(!specDraftEnabled).font(.app(.body))
+            }
+        }
+        if let m = meta["mtpGreedyTail"] {
+            SettingsRow(
+                title: m.title,
+                explainer: m.explainer,
+                isDirty: dirty.dirty(\.mtpGreedyTail)
+            ) {
+                Toggle("", isOn: opts.mtpGreedyTail)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .disabled(!specDraftEnabled).font(.app(.body))
+            }
+        }
+        if let m = meta["maxMtpCtx"] {
+            SettingsRow(
+                title: m.title,
+                explainer: m.explainer,
+                isDirty: dirty.dirty(\.maxMtpCtx)
+            ) {
+                Picker("", selection: opts.maxMtpCtx) {
+                    ForEach(ServerOptions.maxMtpCtxChoices(including: appState.serverOptions.maxMtpCtx), id: \.self) { cap in
+                        Text(ServerOptions.maxMtpCtxLabel(cap)).font(.app(.body)).tag(cap)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .disabled(!specDraftEnabled).font(.app(.body))
+            }
+        }
 
         SettingsSubheader("Recall — Persistent Drafting")
         if let m = meta["enableRecall"] {
@@ -2743,6 +2788,17 @@ private struct PerformanceSectionContent: View {
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch).font(.app(.body))
+            }
+        }
+        if let m = meta["dsv41FlashAttn"] {
+            SettingsRow(
+                title: m.title,
+                explainer: m.explainer,
+                isDirty: dirty.dirty(\.dsv41FlashAttn)
+            ) {
+                Toggle("", isOn: opts.dsv41FlashAttn)
+                    .labelsHidden()
+                    .toggleStyle(.switch).font(.app(.body))
             }
         }
         if let m = meta["enablePrefixCacheDisk"] {

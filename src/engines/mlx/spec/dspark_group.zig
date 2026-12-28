@@ -13,6 +13,8 @@ const intree = @import("../plugin/intree.zig");
 const modules = @import("../modules/call.zig");
 const dspark = @import("dspark.zig");
 const Generator = @import("../generate/generator.zig").Generator;
+const generate_mod = @import("../generate.zig");
+const mtp_mod = @import("../../../sdk/spec/mtp/mtp.zig");
 const DrafterStepResult = @import("drafter.zig").DrafterStepResult;
 const Transformer = @import("../transformer.zig").Transformer;
 const ForwardCtx = @import("../forward_ctx.zig").ForwardCtx;
@@ -54,6 +56,7 @@ pub fn exactSolo(xfm: *const Transformer) bool {
 pub fn slotGroupable(slot: *const Slot) bool {
     const gen = if (slot.legacy_gen) |*g| g else return false;
     if (gen.spec_disabled_runtime or slotSpecMode(slot, gen) != .dspark) return false;
+    if (!mtp_mod.mtpCtxWithinLimit(generate_mod.max_mtp_ctx, gen.prompt_ids_owned.len + gen.generated_ids.items.len)) return false;
     return groupable(slot.model.transformer orelse return false);
 }
 

@@ -80,7 +80,9 @@ final class ServerOptionsTests: XCTestCase {
                      "--no-batched-decode", "--prefill-decode-share", "--recall", "--recall-gib", "--recall-shared",
                      "--kv-quant", "--prefix-cache-mem", "--tokenize-cache-entries",
                      "--llama-kv-quant", "--llama-cache-entries", "--skip-mem-preflight",
-                     "--mlx-gguf", "--top-k", "--drafter"] {
+                     "--mlx-gguf", "--top-k", "--drafter",
+                     "--mtp-typical", "--mtp-tokenv3", "--mtp-greedy-tail", "--max-mtp-ctx",
+                     "--dsv41-flash-attn"] {
             XCTAssertFalse(args.contains(flag),
                 "\(flag) appeared at default — its Swift default or emit-guard drifted from the server")
         }
@@ -585,6 +587,10 @@ extension ServerOptionsTests {
         o.enablePLD = false
         o.pldDraftLen = 7
         o.pldKeyLen = 4
+        o.mtpAcceptance = .typical
+        o.mtpGreedyTail = true
+        o.maxMtpCtx = 163840
+        o.dsv41FlashAttn = true
         o.enableRecall = true
         o.recallGiB = 1
         o.recallShared = true

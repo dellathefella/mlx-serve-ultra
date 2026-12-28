@@ -721,6 +721,8 @@ const Plan = struct {
     sum: u8 = 0,
     /// DeepSeek-V4.1 tensor: rank 0 serves its dense LM head 8-bit, so each worker's rows of it are too.
     head8: bool = false,
+    /// DeepSeek-V4.1 tensor: rank 0 runs single-launch FlashAttention (`attn_flash` / `attn_flash_simd`), so workers do too.
+    flash: bool = false,
     /// DeepSeek-V4.1 tensor: every rank holds its slice of the DSpark stages and drafts (`Shard.stages`).
     stages: bool = false,
     /// DeepSeek-V4.1 tensor: the most rows a rank's fused mxfp4 MoE takes (`InitOpts.tp_moe_rows`), rank 0's cap.
@@ -751,7 +753,8 @@ const Plan = struct {
     /// The plan's second message: the model's identity, then rank 0's choices for the group.
     fn idMsg(p: Plan, id: u64) Msg {
         const flags = (p.tensor_slots << 2) | (@as(u32, @intFromBool(p.tensor_media)) << 1) | @intFromBool(p.prefill_overlap);
-        return .{ MAGIC, @bitCast(@as(u32, @truncate(id))), @bitCast(@as(u32, @truncate(id >> 32))), @intFromBool(p.stages), p.sum, @intFromBool(p.head8), p.moe_rows, @bitCast(flags) };
+        const h8_flash: i32 = @as(i32, @intFromBool(p.head8)) | (@as(i32, @intFromBool(p.flash)) << 1);
+        return .{ MAGIC, @bitCast(@as(u32, @truncate(id))), @bitCast(@as(u32, @truncate(id >> 32))), @intFromBool(p.stages), p.sum, h8_flash, p.moe_rows, @bitCast(flags) };
     }
 
     /// `idMsg` read back into `p`: the identity it names. A cap past this build's fused MoE is refused.
@@ -761,7 +764,8 @@ const Plan = struct {
         if (idm[6] < 0 or idm[6] > dsv41_mod.tp_moe_cap) return error.DistBadMessage;
         p.stages = idm[3] != 0;
         p.sum = @intCast(idm[4]);
-        p.head8 = idm[5] != 0;
+        p.head8 = (idm[5] & 1) != 0;
+        p.flash = (idm[5] & 2) != 0;
         p.moe_rows = @intCast(idm[6]);
         p.prefill_overlap = idm[7] & 1 != 0;
         p.tensor_media = idm[7] & 2 != 0;
@@ -1744,7 +1748,8 @@ fn plan(self: *Peer, config: *const model_mod.ModelConfig, model_dir: []const u8
 /// DeepSeek-V4.1 tensor: what rank 0 tells every worker, its choices for the group as its own load makes them.
 fn dsv41TensorPlan(config: *const model_mod.ModelConfig, stages: bool) !Plan {
     const n = config.num_hidden_layers;
-    return .{ .mode = .tensor, .span = .{ .start = 0, .end = n, .total = n }, .hidden = @intCast(config.hidden_size), .experts = @intCast(config.num_experts), .stages = stages, .sum = @backingInt(try dsv41_mod.tpSumWanted()), .head8 = dsv41_mod.head8Wanted(), .moe_rows = @intCast(dsv41_mod.tpMoeRowsWanted()) };
+    const exl3 = if (config.plugin) |b| @import("../../../plugins/deepseek_v41/config.zig").of(&b.parsed).dsv41_exl3_bank else false;
+    return .{ .mode = .tensor, .span = .{ .start = 0, .end = n, .total = n }, .hidden = @intCast(config.hidden_size), .experts = @intCast(config.num_experts), .stages = stages, .sum = @backingInt(try dsv41_mod.tpSumWanted()), .head8 = dsv41_mod.head8Wanted(), .flash = try dsv41_mod.flashAttnWanted(exl3), .moe_rows = @intCast(dsv41_mod.tpMoeRowsWanted()) };
 }
 
 /// DeepSeek-V4.1: the worker takes a run of layers its share of the memory holds, cut where
@@ -2153,6 +2158,11 @@ fn serveDsv41(io: std.Io, allocator: std.mem.Allocator, link: *const Link, dir: 
     };
     defer w.deinit();
     const binding = config.plugin orelse return error.NotPluginServed;
+    const dsv41_fa = @import("../../../plugins/deepseek_v41/prompt/flash_attn.zig");
+    const dsv41_sat = @import("../../../plugins/deepseek_v41/prompt/scratch_attn.zig");
+    dsv41_fa.ps().mode = if (pl.flash) .on else .off;
+    dsv41_fa.ps().explicit = false;
+    dsv41_sat.ps().ring_regions = !pl.flash;
     const m = dsv41_mod.init(allocator, @import("../../../plugins/deepseek_v41/config.zig").of(&binding.parsed), &w, mlx.gpuStream(), dsv41WorkerOpts(config, pl, dir)) catch |err| {
         log.err("[dist] worker load failed: {s}\n", .{@errorName(err)});
         sendMsg(link, .{ MAGIC, LOAD_FAILED, 0, 0, 0, 0, 0, 0 }, 0) catch {};
@@ -4436,7 +4446,13 @@ test "dist: rank 0's DeepSeek-V4.1 tensor plan carries the fused MoE cap its own
     const id: u64 = 0x1234_5678_9abc_def0;
     var got = try Plan.parse(pl.msg(4));
     try t.expectEqual(id, try got.takeIdMsg(pl.idMsg(id)));
-    try t.expect(got.moe_rows == pl.moe_rows and got.stages and got.sum == pl.sum and got.head8 == pl.head8);
+    try t.expect(got.moe_rows == pl.moe_rows and got.stages and got.sum == pl.sum and got.head8 == pl.head8 and got.flash == pl.flash);
+    var flash_pl = pl;
+    flash_pl.flash = true;
+    flash_pl.head8 = true;
+    var got_flash = try Plan.parse(flash_pl.msg(4));
+    _ = try got_flash.takeIdMsg(flash_pl.idMsg(id));
+    try t.expect(got_flash.flash and got_flash.head8);
     try t.expectEqual(@as(usize, pl.moe_rows), dsv41WorkerOpts(&c, got, "/m/V41").tp_moe_rows.?);
 }
 

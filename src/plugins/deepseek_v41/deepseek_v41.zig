@@ -1720,15 +1720,18 @@ pub const GatherAttn = struct {
         const pv_ins = [_][*:0]const u8{ "p", "kw", "comp", "picks", "meta", "periods" };
         const pv = try buildKernel("dsv41_attn_pv64", &pv_ins, &.{"o"}, pv_src.ptr, hdr);
         errdefer _ = mlx.mlx_fast_metal_kernel_free(pv);
-        // MLX_SERVE_DSV41_FLASH_ATTN (flash_attn.zig): the flash kernel and its heads-region twin (NAX).
-        const flash: ?mlx.mlx_fast_metal_kernel = if (nax and fa.ps().mode == .on) try buildKernel("dsv41_attn_flash", &FLASH_INS, &.{"o"}, fa.source, dkern.attn.HEADER) else null;
+        // MLX_SERVE_DSV41_FLASH_ATTN (flash_attn.zig): the flash kernel and its heads-region twin (NAX or Gen 15+ simdgroup_matrix).
+        const simd_flash = !nax and device.deviceGeneration().gen >= 15;
+        const flash_hdr: [:0]const u8 = if (nax) dkern.attn.HEADER else SIMD_MAT_HEADER;
+        const flash_src: [:0]const u8 = if (nax) fa.source else fa.simd_source;
+        const flash: ?mlx.mlx_fast_metal_kernel = if ((nax or simd_flash) and fa.ps().mode == .on) try buildKernel("dsv41_attn_flash", &FLASH_INS, &.{"o"}, flash_src, flash_hdr) else null;
         errdefer if (flash) |k| {
             _ = mlx.mlx_fast_metal_kernel_free(k);
         };
-        const flash_heads: ?mlx.mlx_fast_metal_kernel = if (nax and fa.ps().mode == .on) blk: {
-            const t = try fa.regionTwin(std.heap.page_allocator, dkern.attn.HEADER);
+        const flash_heads: ?mlx.mlx_fast_metal_kernel = if ((nax or simd_flash) and fa.ps().mode == .on) blk: {
+            const t = if (nax) try fa.regionTwin(std.heap.page_allocator, flash_hdr) else try fa.simdRegionTwin(std.heap.page_allocator, flash_hdr);
             defer std.heap.page_allocator.free(t);
-            break :blk try buildKernel("dsv41_attn_flash_heads", &(FLASH_INS ++ [_][*:0]const u8{ "dep", "soff", "o_dst", "dep2" }), &.{"carrier"}, t.ptr, dkern.attn.HEADER);
+            break :blk try buildKernel("dsv41_attn_flash_heads", &(FLASH_INS ++ [_][*:0]const u8{ "dep", "soff", "o_dst", "dep2" }), &.{"carrier"}, t.ptr, flash_hdr);
         } else null;
         errdefer if (flash_heads) |k| {
             _ = mlx.mlx_fast_metal_kernel_free(k);
@@ -5376,19 +5379,43 @@ pub const TpSumMode = enum(u8) { auto, bf16, f32 };
 /// The most rows a tensor rank's fused mxfp4 MoE takes (`moeFused`): a whole decode batch. A worker refuses a plan past it.
 pub const tp_moe_cap: usize = dkern.moe_fp4.max_rows;
 
+/// Whether `d` sustains `moeFused` across a full `region_rows` (16-row) tensor-parallel decode/verify batch:
+/// M5+ NAX GPUs and dual-die Ultra GPUs (e.g. 80-core M3 Ultra `applegpu_g15d`, 819 GB/s), keeping multi-slot
+/// DSpark group verifies and 9..16-row batches on the 2-launch kernel and bf16 `tpSum` collective.
+pub fn wideTpMoeDevice(d: device.Device) bool {
+    return d.nax or d.dies >= 2;
+}
+
 /// Rank 0's cap, which its plan carries so every rank takes the launches (bf16 parts) or the chain (f32 parts) at the
-/// same rows. Without NAX the routed chain catches the launches past 8 rows, so those GPUs stop there.
-pub fn tpMoeRowsFor(nax: bool) usize {
-    return if (nax) tp_moe_cap else 8;
+/// same rows. Single-die non-NAX GPUs stop at 8 rows where the routed chain catches up; NAX and dual-die Ultra GPUs
+/// serve the full decode batch (`tp_moe_cap` = 16 rows).
+pub fn tpMoeRowsFor(wide: bool) usize {
+    return if (wide) tp_moe_cap else 8;
 }
 
 pub fn tpMoeRowsWanted() usize {
-    return tpMoeRowsFor(device.naxAvailable());
+    return tpMoeRowsFor(wideTpMoeDevice(device.device()));
 }
 
-test "dsv41 tensor MoE cap: a whole decode batch with NAX, 8 rows without" {
+test "dsv41 tensor MoE cap: full decode batch on NAX or dual-die Ultra, 8 rows on single-die non-NAX" {
     try std.testing.expectEqual(tp_moe_cap, tpMoeRowsFor(true));
     try std.testing.expectEqual(@as(usize, 8), tpMoeRowsFor(false));
+    const m3_ultra = device.deviceFrom(.{ .arch = "applegpu_g15d", .os_ver = "26.2", .nax = false, .gpu_cores = 80 });
+    const m4_max = device.deviceFrom(.{ .arch = "applegpu_g16s", .os_ver = "26.2", .nax = false, .gpu_cores = 40 });
+    const m5_max = device.deviceFrom(.{ .arch = "applegpu_g17s", .os_ver = "26.2", .nax = true, .gpu_cores = 40 });
+    try std.testing.expect(wideTpMoeDevice(m3_ultra));
+    try std.testing.expect(!wideTpMoeDevice(m4_max));
+    try std.testing.expect(wideTpMoeDevice(m5_max));
+    try std.testing.expectEqual(tp_moe_cap, tpMoeRowsFor(wideTpMoeDevice(m3_ultra)));
+    try std.testing.expectEqual(@as(usize, 8), tpMoeRowsFor(wideTpMoeDevice(m4_max)));
+}
+
+/// Rank 0's `MLX_SERVE_DSV41_FLASH_ATTN` / `--dsv41-flash-attn` choice; forwarded to TP workers in `Plan.flash`
+/// so every rank runs the same attention numerics and single-launch FlashAttention prefill speed.
+pub fn flashAttnWanted(exl3: bool) !bool {
+    const raw = env.span(.MLX_SERVE_DSV41_FLASH_ATTN);
+    if (!exl3 and raw == null) return false;
+    return (try fa.parse(raw)) == .on;
 }
 
 /// Rank 0's `DSV41_TP_SUM`; its plan carries the mode to the workers, so every rank hands the collective one dtype.

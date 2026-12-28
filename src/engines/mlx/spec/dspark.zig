@@ -18,6 +18,8 @@ const testing = std.testing;
 const Constraint = @import("../grammar/constraint.zig").Constraint;
 const DrafterStepResult = @import("drafter.zig").DrafterStepResult;
 const Generator = @import("../generate/generator.zig").Generator;
+const generate_mod = @import("../generate.zig");
+const mtp_mod = @import("../../../sdk/spec/mtp/mtp.zig");
 const ForwardCtx = @import("../forward_ctx.zig").ForwardCtx;
 const modules = @import("../modules/call.zig");
 const plugin_settle = @import("../plugin/settle.zig");
@@ -128,6 +130,18 @@ pub fn nextDspark(self: *Generator, allocator: std.mem.Allocator) !?DrafterStepR
         return DrafterStepResult{ .tokens = tokens, .accepted_tokens = 0 };
     }
     if (specDecodeUnsupported(self.sampling, self.logprobs_n)) return error.SpecDecodeUnsupported;
+    if (!mtp_mod.mtpCtxWithinLimit(generate_mod.max_mtp_ctx, self.prompt_ids_owned.len + self.generated_ids.items.len)) {
+        if (self.has_pending_logits or self.has_pending_token) return try drainDsparkPipeline(self, allocator);
+        log.info("  dspark=off (ctx {d} > --max-mtp-ctx {d})\n", .{ self.prompt_ids_owned.len + self.generated_ids.items.len, generate_mod.max_mtp_ctx });
+        self.dspark_enabled = false;
+        self.spec_disabled_runtime = true;
+        self.spec_disable_reason = .max_ctx;
+        const tok_opt = try self.next(allocator);
+        if (tok_opt == null) return null;
+        const tokens = try allocator.alloc(u32, 1);
+        tokens[0] = tok_opt.?;
+        return DrafterStepResult{ .tokens = tokens, .accepted_tokens = 0 };
+    }
     // A skipped round is a tick of the serial pipeline; the first drafted round after it drains the pipeline.
     if (self.dspark_pol) |*pol| {
         if (pol.timing) |*t| {

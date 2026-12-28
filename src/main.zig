@@ -341,6 +341,12 @@ fn printUsage(io: std.Io) void {
         \\                      dense weights. Default ON; --no-… restores
         \\                      exact dense decode. The last fifth of the
         \\                      layers reads 4-bit, the rest INT8.
+        \\  --dspark            Enable DeepSeek-V4/V4.1 DSpark draft stages (~11 GB).
+        \\  --dsv41-flash-attn, --no-dsv41-flash-attn
+        \\                      Single-launch FlashAttention prefill for DeepSeek-V4.1
+        \\                      (hardware simdgroup_matrix on M3+ GPUs; eliminates the
+        \\                      126 MB attention score/prob scratch rings and syncs
+        \\                      automatically across tensor-parallel ranks).
         \\  --mtp-min-depth <n> Fewest tokens an MTP round drafts, 1..8
         \\                        (default 1). Every depth the planner picks
         \\                        stays inside --mtp-min-depth..--mtp-max-depth;
@@ -374,8 +380,8 @@ fn printUsage(io: std.Io) void {
         \\                        GENERATES past it switches mid-flight. The
         \\                        bound is inclusive (<n> itself still drafts)
         \\                        and it outranks `enable_mtp:true` in the
-        \\                        request body. MTP only — PLD, the drafter
-        \\                        and DFlash/DSpark are unaffected.
+        \\                        request body. MTP, DSpark and DFlash; PLD
+        \\                        and the external drafter are unaffected.
         \\  --mtp-history-window <n>
         \\                      MTP prefill-history window: prompts forwarding
         \\                        more than 16384 tokens only build head history
@@ -1185,6 +1191,10 @@ pub fn main(init: std.process.Init) !void {
             // ~11 GB resident, so the default leaves them lazy and serves
             // serial. deepseek_v4.initModel reads the env at model load.
             env.set(.MLX_SERVE_DSV4_DSPARK, "1");
+        } else if (std.mem.eql(u8, args[i], "--dsv41-flash-attn")) {
+            env.set(.MLX_SERVE_DSV41_FLASH_ATTN, "1");
+        } else if (std.mem.eql(u8, args[i], "--no-dsv41-flash-attn")) {
+            env.set(.MLX_SERVE_DSV41_FLASH_ATTN, "0");
         } else if (std.mem.eql(u8, args[i], "--decode-attn-quant")) {
             @import("sdk/blocks/attention/decode_attn_quant.zig").cli().decode_attn_quant_flag = true;
         } else if (std.mem.eql(u8, args[i], "--no-decode-attn-quant")) {

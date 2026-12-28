@@ -4475,6 +4475,7 @@ const gate_gemm_simd_l = metal.Launch{ .name = "dsv41_gate_gemm_simd", .inputs =
 const markov_step_l = launch("dsv41_markov_step", &.{ "lg", "emb", "mh", "t1", "pin" }, &.{ "pout", "row" }, markov.step_source, markov.header, 4 * (2 * 8 + 1), 1024, false);
 const markov_final_l = launch("dsv41_markov_final", &.{ "parts", "t1", "hout", "emb", "cw" }, &.{ "toks", "conf" }, markov.final_source, markov.header, 4 * (3 * 16 + 1), 1024, false);
 const flash_l = metal.Launch{ .name = "dsv41_attn_flash", .inputs = &v41.GatherAttn.FLASH_INS, .outputs = &.{"o"}, .source = fa.source, .header = @import("decode/attn.zig").HEADER, .tg_bytes = 4 * 2 * 128 + 4 * 2 * 4 * 4 * 16 + 2 * 4 * 8 * 256, .offline = false, .min_gen = 17 };
+const flash_simd_l = metal.Launch{ .name = "dsv41_attn_flash_simd", .inputs = &v41.GatherAttn.FLASH_INS, .outputs = &.{"o"}, .source = fa.simd_source, .header = v41.SIMD_MAT_HEADER, .tg_bytes = 4 * 2 * 128 + 4 * 2 * 4 * 4 * 16 + 2 * 4 * 16 * 128 + 8192, .offline = false, .min_gen = 15 };
 const gather_served: []const Shape = &.{ .{ .rows = 3, .n = HEADS, .k = 512 }, .{ .rows = 2, .n = HEADS, .k = 0 }, .{ .rows = 5, .n = HEADS, .k = 128 } };
 const qk_t_l = metal.Launch{ .name = "dsv41_attn_qk_t", .inputs = &.{ "q", "kw", "comp", "picks", "meta", "qt" }, .outputs = &.{"s"}, .source = qtail.attn_qk_t_source, .header = v41.MPP_HEADER, .tg_bytes = 2 * 64 * 64 * 2, .offline = false, .min_gen = 17 };
 const mix_norm_l = launch("dsv41_hc_mix_norm", &.{ "x", "fn", "scale", "base", "eps", "cpre", "w", "w2" }, &.{ "z", "h_out", "h2" }, hcf.mix_norm_source, "", 4 * (4 * 6 + 4) * 32, 1024, true);
@@ -5220,6 +5221,17 @@ fn registerBatch(set: *kc.Set) !void {
     });
 }
 
+fn registerFlashSimd(set: *kc.Set) !void {
+    inline for (.{ true, false }) |qt| try kit.add(set, AttnFlash, &flash_simd_l, .{ .qt = qt }, .{
+        .name = if (qt) "dsv41 attn_flash_simd (M3+ simdgroup_matrix, one launch, f16 weights, roped tail from qt)" else "dsv41 attn_flash_simd (M3+ simdgroup_matrix, one launch, f16 weights)",
+        .accum = .f32,
+        .depth = kc.host.depthOne,
+        .out = .bf16,
+        .served = gather_served,
+        .sums = .{ .exact = false },
+    });
+}
+
 fn registerStreamed(set: *kc.Set) !void {
     inline for (.{ true, false }) |qt| try kit.add(set, AttnFlash, &flash_l, .{ .qt = qt }, .{
         .name = if (qt) "dsv41 attn_flash (one launch, f16 weights, the roped tail from qt)" else "dsv41 attn_flash (one launch, f16 weights)",
@@ -5230,6 +5242,7 @@ fn registerStreamed(set: *kc.Set) !void {
         .served = gather_served,
         .sums = .{ .exact = false },
     });
+    try registerFlashSimd(set);
     // The vocabulary cut to 40,000 (129,280 served): the step is vocabulary-generic, and this still gives a simdgroup
     // more quads than one turn.
     try kit.add(set, MarkovStep, &markov_step_l, .{}, .{
@@ -5489,14 +5502,25 @@ test "kernel contract dsv41: each declared launch is the shipped wrapper's, byte
         try Expect.same(r.c, r.bytes, &.{y});
     }
     // The flash kernel as the model launches it (`flashLaunch`, grouped).
-    if (@import("../../mlx/device.zig").naxAvailable()) inline for (.{ true, false }) |qt| {
-        const r = try ours(AttnFlash, a, &flash_l, .{ .qt = qt }, .{ .rows = 3, .n = HEADS, .k = 128 });
-        const fk = try v41.buildKernel("dsv41_attn_flash", &v41.GatherAttn.FLASH_INS, &.{"o"}, fa.source, @import("decode/attn.zig").HEADER);
-        defer _ = mlx.mlx_fast_metal_kernel_free(fk);
-        var got: [1]A = .{none};
-        try v41.flashLaunch(&sc, fk, r.c.args[0..9], &.{.{ .shape = &.{ 8, 3, HEADS / 8 * HD }, .dt = act }}, 3, HEADS, qt, act, &got);
-        try Expect.same(r.c, r.bytes, &got);
-    };
+    if (@import("../../mlx/device.zig").naxAvailable()) {
+        inline for (.{ true, false }) |qt| {
+            const r = try ours(AttnFlash, a, &flash_l, .{ .qt = qt }, .{ .rows = 3, .n = HEADS, .k = 128 });
+            const fk = try v41.buildKernel("dsv41_attn_flash", &v41.GatherAttn.FLASH_INS, &.{"o"}, fa.source, @import("decode/attn.zig").HEADER);
+            defer _ = mlx.mlx_fast_metal_kernel_free(fk);
+            var got: [1]A = .{none};
+            try v41.flashLaunch(&sc, fk, r.c.args[0..9], &.{.{ .shape = &.{ 8, 3, HEADS / 8 * HD }, .dt = act }}, 3, HEADS, qt, act, &got);
+            try Expect.same(r.c, r.bytes, &got);
+        }
+    } else if (@import("../../mlx/device.zig").deviceGeneration().gen >= 15) {
+        inline for (.{ true, false }) |qt| {
+            const r = try ours(AttnFlash, a, &flash_simd_l, .{ .qt = qt }, .{ .rows = 3, .n = HEADS, .k = 128 });
+            const fk = try v41.buildKernel("dsv41_attn_flash", &v41.GatherAttn.FLASH_INS, &.{"o"}, fa.simd_source, v41.SIMD_MAT_HEADER);
+            defer _ = mlx.mlx_fast_metal_kernel_free(fk);
+            var got: [1]A = .{none};
+            try v41.flashLaunch(&sc, fk, r.c.args[0..9], &.{.{ .shape = &.{ 8, 3, HEADS / 8 * HD }, .dt = act }}, 3, HEADS, qt, act, &got);
+            try Expect.same(r.c, r.bytes, &got);
+        }
+    }
     // The Markov chain through our two launches, step by step, against markov.chain's.
     {
         var rig = metal.Rig.init(a);
@@ -5806,4 +5830,14 @@ test "kernel contract dsv41: each declared launch is the shipped wrapper's, byte
         const pm = try v41.moePerm(&sc, m.moe_perm_kernel.?, r.c.args[0], r.c.args[1], r.c.args[2], 5 * 6, 6);
         try Expect.same(r.c, r.bytes, &.{ pm.inv, pm.rows, pm.sidx, pm.w_sorted });
     }
+}
+
+test "kernel contract dsv41: attn_flash_simd passes gates 1-4" {
+    if (!mlx.metalKernelsAvailable() or mlx.noGpuBackend() or mlx.virtualGpu() or @import("../../mlx/device.zig").deviceGeneration().gen < 15) return error.SkipZigTest;
+    var set = kc.Set.init(std.testing.allocator);
+    defer set.deinit();
+    try registerFlashSimd(&set);
+    var tally: kc.gates.Tally = .{};
+    try kc.gates.runAll(std.testing.allocator, set.kernels.items, 0xc0de, &tally);
+    try std.testing.expectEqual(@as(usize, 0), tally.problems());
 }

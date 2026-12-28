@@ -19,7 +19,9 @@ pub const parse = plan.parse;
 pub const hgn = plan.hgn;
 pub const hgnFor = plan.hgnFor;
 pub const source = plan.source;
+pub const simd_source = plan.simd_source;
 pub const regionTwin = plan.regionTwin;
+pub const simdRegionTwin = plan.simdRegionTwin;
 
 /// Off until the plugin's load configures it (on unless the setting says otherwise): a harness that loads the model
 /// without the plugin's configure keeps the gather's words.

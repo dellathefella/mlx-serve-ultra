@@ -119,6 +119,44 @@ struct ServerOptions: Codable, Equatable {
     /// flag so the server tunes depth from measured acceptance. An explicit
     /// value emits `--mtp-max-depth`; the planner may choose a lower depth.
     var mtpDepth: Int = 0
+
+    enum MTPAcceptance: String, Codable, CaseIterable, Identifiable {
+        case exact
+        case typical
+        case tokenV3 = "tokenv3"
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .exact:   return "Exact (lossless)"
+            case .typical: return "Typical (0.2 — faster sampled replies)"
+            case .tokenV3: return "TokenV3 cascade (0.95)"
+            }
+        }
+    }
+
+    /// `--mtp-typical 0.2` / `--mtp-tokenv3 0.95`. Exact (default) emits nothing.
+    var mtpAcceptance: MTPAcceptance = .exact
+    /// `--mtp-greedy-tail`: sample depth 0 and argmax later draft steps on sampled requests.
+    var mtpGreedyTail: Bool = false
+    /// `--max-mtp-ctx`: context ceiling past which MTP and DSpark switch to serial decode (`0` = unlimited).
+    var maxMtpCtx: Int = 0
+    static let maxMtpCtxPresets: [Int] = [0, 32_768, 65_536, 131_072, 163_840, 262_144, 524_288]
+
+    static func maxMtpCtxChoices(including current: Int) -> [Int] {
+        let clamped = max(current, 0)
+        guard clamped > 0, !maxMtpCtxPresets.contains(clamped) else {
+            return maxMtpCtxPresets
+        }
+        return (maxMtpCtxPresets + [clamped]).sorted()
+    }
+
+    static func maxMtpCtxLabel(_ tokens: Int) -> String {
+        if tokens <= 0 { return L10n.text("Unlimited") }
+        return ContextSizeDisplay.formatTokens(tokens)
+    }
+
+    /// `--dsv41-flash-attn`: single-launch `simdgroup_matrix` FlashAttention prefill for DeepSeek-V4.1 on M3+ Macs.
+    var dsv41FlashAttn: Bool = false
     /// Decode attention requant, TRI-STATE: nil = the server's own default
     /// (laguna-class dense attention requants ON, DeepSeek-V4's comp_in
     /// requant stays dense — its characterization found answer movement, so
@@ -702,7 +740,11 @@ struct ServerOptions: Codable, Equatable {
         pldKeyLen == other.pldKeyLen &&
         enableMTP == other.enableMTP &&
         mtpDepth == other.mtpDepth &&
+        mtpAcceptance == other.mtpAcceptance &&
+        mtpGreedyTail == other.mtpGreedyTail &&
+        max(maxMtpCtx, 0) == max(other.maxMtpCtx, 0) &&
         enableDSpark == other.enableDSpark &&
+        dsv41FlashAttn == other.dsv41FlashAttn &&
         enableRecall == other.enableRecall &&
         effectiveRecallGiB == other.effectiveRecallGiB &&
         recallSharedActive == other.recallSharedActive &&
@@ -902,10 +944,27 @@ struct ServerOptions: Codable, Equatable {
         if mtpDepth > 0 {
             args += ["--mtp-max-depth", "\(mtpDepth)"]
         }
+        switch mtpAcceptance {
+        case .exact:
+            break
+        case .typical:
+            args += ["--mtp-typical", "0.2"]
+        case .tokenV3:
+            args += ["--mtp-tokenv3", "0.95"]
+        }
+        if mtpGreedyTail {
+            args += ["--mtp-greedy-tail"]
+        }
+        if maxMtpCtx > 0 {
+            args += ["--max-mtp-ctx", "\(maxMtpCtx)"]
+        }
         // DSpark (DeepSeek-V4 draft stages): server default is OFF (opt-in —
         // the stages cost ~11 GB resident), so only ON emits.
         if enableDSpark {
             args += ["--dspark"]
+        }
+        if dsv41FlashAttn {
+            args += ["--dsv41-flash-attn"]
         }
         // All --recall-* flags imply --recall server-side, so emit them only while enabled.
         if enableRecall {
@@ -1162,7 +1221,11 @@ extension ServerOptions {
             }
         }
         if let v = try c.decodeIfPresent(Int.self, forKey: .mtpDepth) { mtpDepth = v }
+        if let v = try c.decodeIfPresent(MTPAcceptance.self, forKey: .mtpAcceptance) { mtpAcceptance = v }
+        if let v = try c.decodeIfPresent(Bool.self, forKey: .mtpGreedyTail) { mtpGreedyTail = v }
+        if let v = try c.decodeIfPresent(Int.self, forKey: .maxMtpCtx) { maxMtpCtx = max(v, 0) }
         if let v = try c.decodeIfPresent(Bool.self, forKey: .enableDSpark) { enableDSpark = v }
+        if let v = try c.decodeIfPresent(Bool.self, forKey: .dsv41FlashAttn) { dsv41FlashAttn = v }
         if let v = try c.decodeIfPresent(Bool.self, forKey: .enableRecall) { enableRecall = v }
         if let v = try c.decodeIfPresent(Double.self, forKey: .recallGiB), Self.isValidRecallGiB(v) { recallGiB = v }
         if let v = try c.decodeIfPresent(Bool.self, forKey: .recallShared) { recallShared = v }
@@ -1413,6 +1476,18 @@ extension ServerOptions {
             title: "DSpark draft stages (DeepSeek‑V4)",
             explainer: "Faster DeepSeek-V4 replies for about 11 GB of extra memory.",
             needsRestart: true),
+        "mtpAcceptance": .init(
+            title: "Draft acceptance",
+            explainer: "Exact keeps output identical to non-speculative decoding; Typical (0.2) and TokenV3 (0.95) accept more drafted tokens on sampled replies (temperature > 0) for MTP and DSpark.",
+            needsRestart: true),
+        "mtpGreedyTail": .init(
+            title: "Greedy draft tail",
+            explainer: "On sampled replies, sample only the first drafted token and use argmax for later draft steps; pairs well with Typical acceptance.",
+            needsRestart: true),
+        "maxMtpCtx": .init(
+            title: "Speculative context ceiling",
+            explainer: "Switch MTP and DSpark off once context passes this length so very long prompts decode serially without multi-row KV bandwidth overhead; Unlimited keeps drafting at all lengths.",
+            needsRestart: true),
         "enableRecall": .init(
             title: "Enable Recall",
             explainer: "Speeds up repeated prompts, code and regenerations across conversations from a saved token record, with identical output.",
@@ -1481,6 +1556,10 @@ extension ServerOptions {
         "decodeAttnQuant": .init(
             title: "Fast decode for bf16-attention models (recommended)",
             explainer: "Faster replies on models with unquantized attention, with slightly different wording.",
+            needsRestart: true),
+        "dsv41FlashAttn": .init(
+            title: "DeepSeek-V4.1 FlashAttention prefill",
+            explainer: "Single-launch simdgroup_matrix FlashAttention prefill for DeepSeek-V4.1 on M3 and newer Macs; speeds up long prompts, saves 126 MB of scratch memory, and syncs across Thunderbolt cluster ranks.",
             needsRestart: true),
         "kvQuant": .init(
             title: "KV cache quantization",

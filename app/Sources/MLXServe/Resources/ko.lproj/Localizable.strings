@@ -2590,3 +2590,14 @@
 "%lld restored · %lld stored" = "%lld회 복원 · %lld회 저장";
 "%lld hits · %@ tokens" = "%lld회 적중 · %@ 토큰";
 "%@ read · %@ stored" = "%@ 읽음 · %@ 저장됨";
+"Draft acceptance" = "초안 수락 방식";
+"Exact keeps output identical to non-speculative decoding; Typical (0.2) and TokenV3 (0.95) accept more drafted tokens on sampled replies (temperature > 0) for MTP and DSpark." = "Exact는 비추측 디코딩과 동일한 출력을 유지합니다. Typical(0.2) 및 TokenV3(0.95)는 MTP 및 DSpark의 샘플링 응답(temperature > 0)에서 더 많은 초안 토큰을 수락합니다.";
+"Exact (lossless)" = "정확함 (무손실)";
+"Typical (0.2 — faster sampled replies)" = "Typical (0.2 — 더 빠른 샘플링 응답)";
+"TokenV3 cascade (0.95)" = "TokenV3 캐스케이드 (0.95)";
+"Greedy draft tail" = "탐욕적 초안 꼬리";
+"On sampled replies, sample only the first drafted token and use argmax for later draft steps; pairs well with Typical acceptance." = "샘플링 응답에서 첫 번째 초안 토큰만 샘플링하고 이후 초안 단계에는 argmax를 사용합니다. Typical 수락 방식과 잘 맞습니다.";
+"Speculative context ceiling" = "추측 디코딩 컨텍스트 상한";
+"Switch MTP and DSpark off once context passes this length so very long prompts decode serially without multi-row KV bandwidth overhead; Unlimited keeps drafting at all lengths." = "컨텍스트가 이 길이를 넘으면 MTP와 DSpark를 꺼서 매우 긴 프롬프트에서 다중 행 KV 대역폭 오버헤드 없이 직렬 디코딩으로 전환합니다. 무제한은 모든 길이에서 초안 생성을 유지합니다.";
+"DeepSeek-V4.1 FlashAttention prefill" = "DeepSeek-V4.1 FlashAttention 프리필";
+"Single-launch simdgroup_matrix FlashAttention prefill for DeepSeek-V4.1 on M3 and newer Macs; speeds up long prompts, saves 126 MB of scratch memory, and syncs across Thunderbolt cluster ranks." = "M3 이상 Mac에서 DeepSeek-V4.1용 단일 실행 simdgroup_matrix FlashAttention 프리필을 사용합니다. 긴 프롬프트 속도를 높이고 126MB의 스크래치 메모리를 절약하며 Thunderbolt 클러스터 랭크 간에 자동 동기화됩니다.";

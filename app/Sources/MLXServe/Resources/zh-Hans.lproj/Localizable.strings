@@ -3027,3 +3027,14 @@
 "%lld restored · %lld stored" = "%lld 次恢复 · %lld 次写入";
 "%lld hits · %@ tokens" = "%lld 次命中 · %@ token";
 "%@ read · %@ stored" = "已读 %@ · 已存 %@";
+"Draft acceptance" = "草稿接受策略";
+"Exact keeps output identical to non-speculative decoding; Typical (0.2) and TokenV3 (0.95) accept more drafted tokens on sampled replies (temperature > 0) for MTP and DSpark." = "Exact 保持与非推测解码完全一致的输出；Typical (0.2) 和 TokenV3 (0.95) 在 MTP 与 DSpark 的采样回复（temperature > 0）中接受更多草稿 token。";
+"Exact (lossless)" = "精确（无损）";
+"Typical (0.2 — faster sampled replies)" = "Typical（0.2 — 更快的采样回复）";
+"TokenV3 cascade (0.95)" = "TokenV3 级联（0.95）";
+"Greedy draft tail" = "贪婪草稿尾部";
+"On sampled replies, sample only the first drafted token and use argmax for later draft steps; pairs well with Typical acceptance." = "在采样回复中仅对第一个草稿 token 进行采样，后续草稿步使用 argmax；与 Typical 接受策略配合效果更佳。";
+"Speculative context ceiling" = "推测解码上下文上限";
+"Switch MTP and DSpark off once context passes this length so very long prompts decode serially without multi-row KV bandwidth overhead; Unlimited keeps drafting at all lengths." = "当上下文超过此长度时关闭 MTP 和 DSpark，使超长提示词转为串行解码以避免多行 KV 带宽开销；设为“不限”则在所有长度下保持草稿推测。";
+"DeepSeek-V4.1 FlashAttention prefill" = "DeepSeek-V4.1 FlashAttention 预填充";
+"Single-launch simdgroup_matrix FlashAttention prefill for DeepSeek-V4.1 on M3 and newer Macs; speeds up long prompts, saves 126 MB of scratch memory, and syncs across Thunderbolt cluster ranks." = "在 M3 及更新款 Mac 上为 DeepSeek-V4.1 启用单次启动 simdgroup_matrix FlashAttention 预填充；加速长提示词处理，节省 126 MB 临时显存，并在雷雳集群各节点间自动同步。";

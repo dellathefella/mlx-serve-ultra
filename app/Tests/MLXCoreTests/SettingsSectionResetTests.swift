@@ -37,6 +37,8 @@ final class SettingsSectionResetTests: XCTestCase {
         o.apiKey = "hunter2"; o.apiKeyStrict = true; o.toolAutocorrect = false; o.skipMemPreflight = true
         o.enablePLD = false; o.pldDraftLen = 9; o.pldKeyLen = 9
         o.enableMTP = false; o.mtpDepth = 6
+        o.mtpAcceptance = .typical; o.mtpGreedyTail = true; o.maxMtpCtx = 163840
+        o.enableDSpark = true; o.dsv41FlashAttn = true
         o.enableRecall = true; o.recallGiB = 2; o.recallShared = true
         o.maxConcurrent = 8; o.batchedDecode = false; o.prefillDecodeShare = 60; o.kvQuant = .int4; o.hotPrefixCacheEnabled = false; o.prefixCacheEntries = 99
         o.prefixCacheMem = "9GB"; o.enablePrefixCacheDisk = true; o.prefixCacheDisk = "99GB"

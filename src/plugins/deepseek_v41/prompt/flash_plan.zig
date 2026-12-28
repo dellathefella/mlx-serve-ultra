@@ -40,6 +40,7 @@ pub fn hgnFor(heads: usize) c_int {
 /// The kernel's text; its heads-region twin replaces the grouped store's address with the run region's row layout
 /// (`[rows, og, in]`, the span's first row `soff[1]`), as the heads pv twin does.
 pub const source = kernelSource("plugins/deepseek_v41/kernels/attn_flash.metal");
+pub const simd_source = kernelSource("plugins/deepseek_v41/kernels/attn_flash_simd.metal");
 pub const region_store = twins.Sub{
     .old = "  return o + (size_t(h / hgr) * L + l) * size_t(hgr * D) + size_t(h % hgr) * D + d;\n",
     .new = "  return o + (size_t(soff[1] + l) * G + size_t(h / hgr)) * size_t(hgr * D) + size_t(h % hgr) * D + d;\n",
@@ -49,6 +50,10 @@ pub const region_store = twins.Sub{
 /// and `dep2` added (attn_twins.zig).
 pub fn regionTwin(a: std.mem.Allocator, header: []const u8) ![:0]u8 {
     return twins.deriveWith(a, source, header, &.{.{ .name = "o", .mtype = "OT", .off = null }}, &.{}, &.{region_store}, &.{"dep2"});
+}
+
+pub fn simdRegionTwin(a: std.mem.Allocator, header: []const u8) ![:0]u8 {
+    return twins.deriveWith(a, simd_source, header, &.{.{ .name = "o", .mtype = "OT", .off = null }}, &.{}, &.{region_store}, &.{"dep2"});
 }
 
 // ── tests ──
@@ -66,9 +71,10 @@ test "flash_attn setting: on unset, empty or 1; 0 off; anything else refused by 
 }
 
 test "flash_attn region twin: the grouped store's address moved to the run region's rows, the rest of the text kept" {
-    const t = try regionTwin(testing.allocator, "");
-    defer testing.allocator.free(t);
-    try testing.expect(std.mem.indexOf(u8, t, region_store.new) != null);
-    try testing.expect(std.mem.indexOf(u8, t, region_store.old) == null);
-    try testing.expect(std.mem.startsWith(u8, t, "device OT* o = (device OT*) o_dst;\n"));
+    for ([_][:0]const u8{ try regionTwin(testing.allocator, ""), try simdRegionTwin(testing.allocator, "") }) |t| {
+        defer testing.allocator.free(t);
+        try testing.expect(std.mem.indexOf(u8, t, region_store.new) != null);
+        try testing.expect(std.mem.indexOf(u8, t, region_store.old) == null);
+        try testing.expect(std.mem.startsWith(u8, t, "device OT* o = (device OT*) o_dst;\n"));
+    }
 }

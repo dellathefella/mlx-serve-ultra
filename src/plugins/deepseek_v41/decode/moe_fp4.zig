@@ -1176,7 +1176,7 @@ test "dsv41 dec moe_fp4: a load takes the plan's row cap over this GPU's own, NA
     if (!mlx.metalKernelsAvailable() or mlx.noGpuBackend() or mlx.virtualGpu()) return error.SkipZigTest;
     const gpa = testing.allocator;
     // The other kind of GPU's cap must win over this one's (9 rows straddle the two), or the ranks sum two dtypes.
-    const cap = dsv41.tpMoeRowsFor(!device.naxAvailable());
+    const cap = dsv41.tpMoeRowsFor(!dsv41.wideTpMoeDevice(device.device()));
     const fx = try fixture.Fixture.init(gpa, .{ .lo = 20, .hi = 21, .experts = 8, .ctx = 0, .experts_fp4 = true, .fused = true, .tp = .{ .rank = 0, .size = 2 }, .tp_moe_rows = cap });
     defer fx.deinit();
     try testing.expectEqual(cap, fx.m.tp_moe_rows);

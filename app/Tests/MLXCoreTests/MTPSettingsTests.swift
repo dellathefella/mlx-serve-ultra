@@ -97,4 +97,71 @@ final class MTPSettingsTests: XCTestCase {
         XCTAssertNotNil(ServerOptions.serverFlagFields["enableDSpark"])
         XCTAssertTrue(ServerOptions.serverFlagFields["enableDSpark"]?.needsRestart ?? false)
     }
+
+    // MARK: Acceptance, Greedy Tail, Context Ceiling, and DSV4.1 FlashAttention
+
+    func testAcceptanceGreedyTailMaxCtxAndFlashAttnOmittedAtDefaults() {
+        let a = args { _ in }
+        XCTAssertFalse(a.contains("--mtp-typical"))
+        XCTAssertFalse(a.contains("--mtp-tokenv3"))
+        XCTAssertFalse(a.contains("--mtp-greedy-tail"))
+        XCTAssertFalse(a.contains("--max-mtp-ctx"))
+        XCTAssertFalse(a.contains("--dsv41-flash-attn"))
+    }
+
+    func testAcceptanceModesEmitExpectedFlags() {
+        let typical = args { $0.mtpAcceptance = .typical }
+        guard let ti = typical.firstIndex(of: "--mtp-typical") else {
+            return XCTFail("expected --mtp-typical in \(typical)")
+        }
+        XCTAssertEqual(typical[ti + 1], "0.2")
+        XCTAssertFalse(typical.contains("--mtp-tokenv3"))
+
+        let tokenV3 = args { $0.mtpAcceptance = .tokenV3 }
+        guard let vi = tokenV3.firstIndex(of: "--mtp-tokenv3") else {
+            return XCTFail("expected --mtp-tokenv3 in \(tokenV3)")
+        }
+        XCTAssertEqual(tokenV3[vi + 1], "0.95")
+        XCTAssertFalse(tokenV3.contains("--mtp-typical"))
+    }
+
+    func testGreedyTailMaxMtpCtxAndDsv41FlashAttnEmitAndTripRestart() {
+        let base = ServerOptions()
+
+        var tail = base
+        tail.mtpGreedyTail = true
+        XCTAssertTrue(tail.toCLIArgs().contains("--mtp-greedy-tail"))
+        XCTAssertFalse(base.serverLaunchEquals(tail))
+
+        var capped = base
+        capped.maxMtpCtx = 163_840
+        let capArgs = capped.toCLIArgs()
+        guard let ci = capArgs.firstIndex(of: "--max-mtp-ctx") else {
+            return XCTFail("expected --max-mtp-ctx in \(capArgs)")
+        }
+        XCTAssertEqual(capArgs[ci + 1], "163840")
+        XCTAssertFalse(base.serverLaunchEquals(capped))
+        XCTAssertEqual(ServerOptions.maxMtpCtxLabel(163_840), "160K")
+
+        var flash = base
+        flash.dsv41FlashAttn = true
+        XCTAssertTrue(flash.toCLIArgs().contains("--dsv41-flash-attn"))
+        XCTAssertFalse(base.serverLaunchEquals(flash))
+    }
+
+    func testLegacyBlobDecodesNewSpecAndFlashFieldsToDefaults() throws {
+        let legacy = #"{"host":"0.0.0.0","port":11234,"enablePLD":true}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(ServerOptions.self, from: legacy)
+        XCTAssertEqual(decoded.mtpAcceptance, .exact)
+        XCTAssertFalse(decoded.mtpGreedyTail)
+        XCTAssertEqual(decoded.maxMtpCtx, 0)
+        XCTAssertFalse(decoded.dsv41FlashAttn)
+    }
+
+    func testTheUIHasCopyForAcceptanceGreedyTailMaxCtxAndFlashAttn() {
+        for key in ["mtpAcceptance", "mtpGreedyTail", "maxMtpCtx", "dsv41FlashAttn"] {
+            XCTAssertNotNil(ServerOptions.serverFlagFields[key], "missing UI metadata for \(key)")
+            XCTAssertTrue(ServerOptions.serverFlagFields[key]?.needsRestart ?? false)
+        }
+    }
 }
